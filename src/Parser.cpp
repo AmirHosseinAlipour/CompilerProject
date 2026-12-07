@@ -819,7 +819,8 @@ ASTNode* Parser::parsePrimary() {
         return inner;
     }
 
-    reportError(peek(), "Expected expression");
+    const std::string found = isAtEnd() ? "<EOF>" : peek().lexeme;
+    reportError(peek(), "Unexpected token '" + found + "'; expected an expression");
     return createASTNode(NodeType::Empty, "<error>", peek().line, peek().column);
 }
 
