@@ -64,7 +64,7 @@ private:
     bool match(TokenType type);
     bool expect(TokenType type, const std::string& message);
 
-    // FIRST set predicates matching Parser.md LL(1) specification
+    // FIRST-set predicates used to select alternatives in the grammar
     static bool isValueType(TokenType type);
     static bool isTopDeclStart(TokenType type);
     static bool isExprStart(TokenType type);
@@ -78,49 +78,81 @@ private:
     void synchronizeTopLevel();
     void synchronizeBlock();
     void synchronizeAfterStatementError();
+    void synchronizeFunctionHeader();
 
-    // Nonterminal recursive-descent routines
+    // Program and declarations
     ASTNode* parseProgram();
+    void parseTopDeclList(ASTNode* program);
     ASTNode* parseTopDecl();
-    ASTNode* parseVarDecl(bool expectSemicolon);
-    ASTNode* parseVarDeclWithHeader(ASTNode* typeNode, const Token& idTok, bool expectSemicolon);
+    ASTNode* parseTopDeclTail(ASTNode* typeNode, const Token& idTok);
+    ASTNode* parseValueType();
+
+    ASTNode* parseVarDecl();
+    ASTNode* parseVarDeclNoSemi();
+    void parseVarTail(ASTNode* decl, ASTNode* typeNode);
+    void parseOptArrayInit(ASTNode* decl);
+    void parseOptScalarInit(ASTNode* decl);
     ASTNode* parseConstDecl();
     ASTNode* parseFunctionDecl(ASTNode* returnTypeNode, const Token& nameTok);
-    ASTNode* parseValueType();
+
+    // Parameters and array initializers
+    ASTNode* parseOptParamList(const Token& lparenTok);
     ASTNode* parseParamList();
+    void parseParamListTail(ASTNode* list);
     ASTNode* parseParam();
     ASTNode* parseInitList();
+    void parseInitListTail(ASTNode* list);
+
+    // Blocks and statements
     ASTNode* parseBlock();
+    void parseBlockItemList(ASTNode* block);
     ASTNode* parseBlockItem();
     ASTNode* parseStatement();
     ASTNode* parseSimpleStmt();
     ASTNode* parseExprStmt();
     ASTNode* parsePrintStmt();
     ASTNode* parseReturnStmt();
+    ASTNode* parseOptExpr();
     ASTNode* parseBreakStmt();
     ASTNode* parseContinueStmt();
     ASTNode* parseIfStmt();
     ASTNode* parseIfBody();
+    void parseOptElse(ASTNode* ifStmt);
     ASTNode* parseWhileStmt();
     ASTNode* parseForStmt();
+    ASTNode* parseOptForInit();
     ASTNode* parseForInit();
 
-    // Expression hierarchy
-    template <typename NextFn, typename PredFn>
-    ASTNode* parseBinaryLevel(NextFn nextLevel, PredFn isOp);
+    // Expressions: one routine for each expression nonterminal
     ASTNode* parseExpr();
     ASTNode* parseAssignExpr();
+    ASTNode* parseOptAssign(ASTNode* lhs);
+
     ASTNode* parseOrExpr();
+    ASTNode* parseOrTail(ASTNode* left);
     ASTNode* parseAndExpr();
+    ASTNode* parseAndTail(ASTNode* left);
     ASTNode* parseEqExpr();
+    ASTNode* parseEqTail(ASTNode* left);
     ASTNode* parseRelExpr();
+    ASTNode* parseRelTail(ASTNode* left);
     ASTNode* parseAddExpr();
+    ASTNode* parseAddTail(ASTNode* left);
     ASTNode* parseMulExpr();
+    ASTNode* parseMulTail(ASTNode* left);
+
     ASTNode* parseUnaryExpr();
     ASTNode* parsePostfixExpr();
+    ASTNode* parsePostfixTail(ASTNode* expr);
     ASTNode* parsePrimary();
-    ASTNode* parseLValue();
+    ASTNode* parseIdentifierSuffix(const Token& idTok);
+
+    void parseOptArgList(ASTNode* callNode);
     void parseArgList(ASTNode* callNode);
+    void parseArgListTail(ASTNode* callNode);
+
+    ASTNode* parseLValue();
+    ASTNode* parseOptIndex(const Token& idTok);
 
     std::vector<Token> tokens_;
     std::size_t current_;

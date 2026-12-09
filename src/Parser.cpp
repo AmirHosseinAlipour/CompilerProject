@@ -231,22 +231,27 @@ bool Parser::hasErrors() const {
 ASTNode* Parser::parseProgram() {
     const Token& first = peek();
     ASTNode* program = createASTNode(NodeType::Program, "program", first.line, first.column);
+    parseTopDeclList(program);
+    return program;
+}
 
-    while (!isAtEnd()) {
-        const std::size_t before = current_;
-        if (isTopDeclStart(peek().type)) {
-            ASTNode* decl = parseTopDecl();
-            addASTChild(program, decl);
-        } else {
-            reportError(peek(), "Expected top-level declaration");
-            synchronizeTopLevel();
-        }
-        if (current_ == before) {
-            advance();
-        }
+void Parser::parseTopDeclList(ASTNode* program) {
+    if (isAtEnd()) {
+        return;
     }
 
-    return program;
+    const std::size_t before = current_;
+    if (isTopDeclStart(peek().type)) {
+        addASTChild(program, parseTopDecl());
+    } else {
+        reportError(peek(), "Expected top-level declaration");
+        synchronizeTopLevel();
+    }
+
+    if (current_ == before && !isAtEnd()) {
+        advance();
+    }
+    parseTopDeclList(program);
 }
 
 ASTNode* Parser::parseTopDecl() {
@@ -276,7 +281,6 @@ ASTNode* Parser::parseTopDecl() {
         return parseFunctionDecl(returnType, nameTok);
     }
 
-    // ValueType IDENTIFIER TopDeclTail
     ASTNode* typeNode = parseValueType();
     if (!check(TokenType::IDENTIFIER)) {
         reportError(peek(), "Expected identifier after type '" + typeNode->lexeme + "'");
@@ -284,20 +288,32 @@ ASTNode* Parser::parseTopDecl() {
         synchronizeTopLevel();
         return nullptr;
     }
-    const Token& idTok = advance();
 
+    const Token& idTok = advance();
+    return parseTopDeclTail(typeNode, idTok);
+}
+
+ASTNode* Parser::parseTopDeclTail(ASTNode* typeNode, const Token& idTok) {
     if (check(TokenType::LPAREN)) {
         return parseFunctionDecl(typeNode, idTok);
     }
 
-    if (check(TokenType::LBRACKET) || check(TokenType::ASSIGN) || check(TokenType::SEMICOLON)) {
-        return parseVarDeclWithHeader(typeNode, idTok, true);
+    if (!check(TokenType::LBRACKET) && !check(TokenType::ASSIGN) &&
+        !check(TokenType::SEMICOLON)) {
+        reportError(peek(), "Expected '(', '[', '=', or ';' after identifier '" + idTok.lexeme + "'");
+        deleteAST(typeNode);
+        synchronizeTopLevel();
+        return nullptr;
     }
 
-    reportError(peek(), "Expected '(', '[', '=', or ';' after identifier '" + idTok.lexeme + "'");
-    deleteAST(typeNode);
-    synchronizeTopLevel();
-    return nullptr;
+    ASTNode* decl = createASTNode(NodeType::VarDecl, idTok.lexeme, typeNode->line, typeNode->column);
+    addASTChild(decl, typeNode);
+    parseVarTail(decl, typeNode);
+
+    if (!expect(TokenType::SEMICOLON, "Expected ';' after variable declaration")) {
+        synchronizeAfterStatementError();
+    }
+    return decl;
 }
 
 ASTNode* Parser::parseValueType() {
@@ -305,53 +321,75 @@ ASTNode* Parser::parseValueType() {
     return createASTNode(NodeType::Type, tok.lexeme, tok.line, tok.column);
 }
 
-ASTNode* Parser::parseVarDecl(bool expectSemicolon) {
+ASTNode* Parser::parseVarDecl() {
     ASTNode* typeNode = parseValueType();
     if (!check(TokenType::IDENTIFIER)) {
         reportError(peek(), "Expected variable identifier after type '" + typeNode->lexeme + "'");
         deleteAST(typeNode);
-        if (expectSemicolon) {
-            synchronizeAfterStatementError();
-        }
+        synchronizeAfterStatementError();
         return nullptr;
     }
-    const Token& idTok = advance();
-    return parseVarDeclWithHeader(typeNode, idTok, expectSemicolon);
-}
 
-ASTNode* Parser::parseVarDeclWithHeader(ASTNode* typeNode, const Token& idTok, bool expectSemicolon) {
+    const Token& idTok = advance();
     ASTNode* decl = createASTNode(NodeType::VarDecl, idTok.lexeme, typeNode->line, typeNode->column);
     addASTChild(decl, typeNode);
+    parseVarTail(decl, typeNode);
 
+    if (!expect(TokenType::SEMICOLON, "Expected ';' after variable declaration")) {
+        synchronizeAfterStatementError();
+    }
+    return decl;
+}
+
+ASTNode* Parser::parseVarDeclNoSemi() {
+    ASTNode* typeNode = parseValueType();
+    if (!check(TokenType::IDENTIFIER)) {
+        reportError(peek(), "Expected variable identifier after type '" + typeNode->lexeme + "'");
+        deleteAST(typeNode);
+        return nullptr;
+    }
+
+    const Token& idTok = advance();
+    ASTNode* decl = createASTNode(NodeType::VarDecl, idTok.lexeme, typeNode->line, typeNode->column);
+    addASTChild(decl, typeNode);
+    parseVarTail(decl, typeNode);
+    return decl;
+}
+
+void Parser::parseVarTail(ASTNode* decl, ASTNode* typeNode) {
     if (match(TokenType::LBRACKET)) {
         if (check(TokenType::INTEGER_LITERAL)) {
             const Token& sizeTok = advance();
             ASTNode* sizeNode = createASTNode(NodeType::Literal, sizeTok.lexeme, sizeTok.line, sizeTok.column);
+            // Preserve the existing AST layout: array size is a child of the type node.
             addASTChild(typeNode, sizeNode);
         } else {
             reportError(peek(), "Expected integer literal for array size");
         }
         expect(TokenType::RBRACKET, "Expected ']' after array size");
-
-        if (match(TokenType::ASSIGN)) {
-            if (expect(TokenType::LBRACE, "Expected '{' for array initializer list")) {
-                ASTNode* initList = parseInitList();
-                addASTChild(decl, initList);
-                expect(TokenType::RBRACE, "Expected '}' after array initializer list");
-            }
-        }
-    } else if (match(TokenType::ASSIGN)) {
-        ASTNode* initExpr = parseExpr();
-        addASTChild(decl, initExpr);
+        parseOptArrayInit(decl);
+        return;
     }
 
-    if (expectSemicolon) {
-        if (!expect(TokenType::SEMICOLON, "Expected ';' after variable declaration")) {
-            synchronizeAfterStatementError();
-        }
+    parseOptScalarInit(decl);
+}
+
+void Parser::parseOptArrayInit(ASTNode* decl) {
+    if (!match(TokenType::ASSIGN)) {
+        return;
     }
 
-    return decl;
+    if (expect(TokenType::LBRACE, "Expected '{' for array initializer list")) {
+        ASTNode* initList = parseInitList();
+        addASTChild(decl, initList);
+        expect(TokenType::RBRACE, "Expected '}' after array initializer list");
+    }
+}
+
+void Parser::parseOptScalarInit(ASTNode* decl) {
+    if (match(TokenType::ASSIGN)) {
+        addASTChild(decl, parseExpr());
+    }
 }
 
 ASTNode* Parser::parseConstDecl() {
@@ -397,30 +435,18 @@ ASTNode* Parser::parseFunctionDecl(ASTNode* returnTypeNode, const Token& nameTok
     addASTChild(func, returnTypeNode);
 
     const Token& lparenTok = advance(); // LPAREN
-    ASTNode* params = nullptr;
-    if (isValueType(peek().type)) {
-        params = parseParamList();
-    } else {
-        params = createASTNode(NodeType::ParamList, "", lparenTok.line, lparenTok.column);
-    }
-    addASTChild(func, params);
+    addASTChild(func, parseOptParamList(lparenTok));
 
     if (!expect(TokenType::RPAREN, "Expected ')' after function parameter list")) {
-        // Recover cleanly when body '{' immediately follows a missing ')'
+        // Preserve the existing recovery behavior for a missing right parenthesis.
         if (!check(TokenType::LBRACE)) {
-            while (!isAtEnd() && !check(TokenType::RPAREN) && !check(TokenType::LBRACE)) {
-                if (isTopDeclStart(peek().type)) {
-                    return func;
-                }
-                advance();
-            }
+            synchronizeFunctionHeader();
             match(TokenType::RPAREN);
         }
     }
 
     if (check(TokenType::LBRACE)) {
-        ASTNode* body = parseBlock();
-        addASTChild(func, body);
+        addASTChild(func, parseBlock());
     } else {
         reportError(peek(), "Expected '{' for function body");
         synchronizeTopLevel();
@@ -429,15 +455,36 @@ ASTNode* Parser::parseFunctionDecl(ASTNode* returnTypeNode, const Token& nameTok
     return func;
 }
 
+void Parser::synchronizeFunctionHeader() {
+    if (isAtEnd() || check(TokenType::RPAREN) || check(TokenType::LBRACE) ||
+        isTopDeclStart(peek().type)) {
+        return;
+    }
+    advance();
+    synchronizeFunctionHeader();
+}
+
+ASTNode* Parser::parseOptParamList(const Token& lparenTok) {
+    if (isValueType(peek().type)) {
+        return parseParamList();
+    }
+    return createASTNode(NodeType::ParamList, "", lparenTok.line, lparenTok.column);
+}
+
 ASTNode* Parser::parseParamList() {
     const Token& start = peek();
     ASTNode* list = createASTNode(NodeType::ParamList, "", start.line, start.column);
     addASTChild(list, parseParam());
-
-    while (match(TokenType::COMMA)) {
-        addASTChild(list, parseParam());
-    }
+    parseParamListTail(list);
     return list;
+}
+
+void Parser::parseParamListTail(ASTNode* list) {
+    if (!match(TokenType::COMMA)) {
+        return;
+    }
+    addASTChild(list, parseParam());
+    parseParamListTail(list);
 }
 
 ASTNode* Parser::parseParam() {
@@ -462,38 +509,49 @@ ASTNode* Parser::parseInitList() {
     const Token& start = peek();
     ASTNode* list = createASTNode(NodeType::InitList, "", start.line, start.column);
     addASTChild(list, parseExpr());
-
-    while (match(TokenType::COMMA)) {
-        addASTChild(list, parseExpr());
-    }
+    parseInitListTail(list);
     return list;
+}
+
+void Parser::parseInitListTail(ASTNode* list) {
+    if (!match(TokenType::COMMA)) {
+        return;
+    }
+    addASTChild(list, parseExpr());
+    parseInitListTail(list);
 }
 
 ASTNode* Parser::parseBlock() {
     const Token& lbrace = advance(); // LBRACE
     ASTNode* block = createASTNode(NodeType::Block, "{}", lbrace.line, lbrace.column);
 
-    while (!isAtEnd() && !check(TokenType::RBRACE)) {
-        const std::size_t before = current_;
-        if (isBlockItemStart(peek().type)) {
-            ASTNode* item = parseBlockItem();
-            addASTChild(block, item);
-        } else {
-            reportError(peek(), "Unexpected token '" + peek().lexeme + "' in block");
-            synchronizeBlock();
-        }
-        if (current_ == before) {
-            advance();
-        }
-    }
-
+    parseBlockItemList(block);
     expect(TokenType::RBRACE, "Expected '}' at end of block");
     return block;
 }
 
+void Parser::parseBlockItemList(ASTNode* block) {
+    if (isAtEnd() || check(TokenType::RBRACE)) {
+        return;
+    }
+
+    const std::size_t before = current_;
+    if (isBlockItemStart(peek().type)) {
+        addASTChild(block, parseBlockItem());
+    } else {
+        reportError(peek(), "Unexpected token '" + peek().lexeme + "' in block");
+        synchronizeBlock();
+    }
+
+    if (current_ == before && !isAtEnd() && !check(TokenType::RBRACE)) {
+        advance();
+    }
+    parseBlockItemList(block);
+}
+
 ASTNode* Parser::parseBlockItem() {
     if (isValueType(peek().type)) {
-        return parseVarDecl(true);
+        return parseVarDecl();
     }
     if (check(TokenType::FINAL)) {
         return parseConstDecl();
@@ -570,14 +628,22 @@ ASTNode* Parser::parseReturnStmt() {
     const Token& tok = advance(); // RETURN
     ASTNode* stmt = createASTNode(NodeType::ReturnStmt, tok.lexeme, tok.line, tok.column);
 
-    if (isExprStart(peek().type)) {
-        addASTChild(stmt, parseExpr());
+    ASTNode* expr = parseOptExpr();
+    if (expr != nullptr) {
+        addASTChild(stmt, expr);
     }
 
     if (!expect(TokenType::SEMICOLON, "Expected ';' after return statement")) {
         synchronizeAfterStatementError();
     }
     return stmt;
+}
+
+ASTNode* Parser::parseOptExpr() {
+    if (!isExprStart(peek().type)) {
+        return nullptr;
+    }
+    return parseExpr();
 }
 
 ASTNode* Parser::parseBreakStmt() {
@@ -605,16 +671,18 @@ ASTNode* Parser::parseIfStmt() {
     ASTNode* stmt = createASTNode(NodeType::IfStmt, ifTok.lexeme, ifTok.line, ifTok.column);
 
     expect(TokenType::LPAREN, "Expected '(' after 'if'");
-    ASTNode* cond = parseExpr();
-    addASTChild(stmt, cond);
+    addASTChild(stmt, parseExpr());
     expect(TokenType::RPAREN, "Expected ')' after 'if' condition");
 
     addASTChild(stmt, parseIfBody());
-
-    if (match(TokenType::ELSE)) {
-        addASTChild(stmt, parseIfBody());
-    }
+    parseOptElse(stmt);
     return stmt;
+}
+
+void Parser::parseOptElse(ASTNode* ifStmt) {
+    if (match(TokenType::ELSE)) {
+        addASTChild(ifStmt, parseIfBody());
+    }
 }
 
 ASTNode* Parser::parseIfBody() {
@@ -646,38 +714,45 @@ ASTNode* Parser::parseForStmt() {
 
     expect(TokenType::LPAREN, "Expected '(' after 'for'");
 
-    // Slot 0: optional ForInit
-    if (isForInitStart(peek().type)) {
-        addASTChild(stmt, parseForInit());
+    const bool hasForInit = isForInitStart(peek().type);
+    ASTNode* init = parseOptForInit();
+    if (hasForInit) {
+        addASTChild(stmt, init);
     } else {
         addASTChild(stmt, createASTNode(NodeType::Empty, "", peek().line, peek().column));
     }
     expect(TokenType::SEMICOLON, "Expected ';' after 'for' initializer");
 
-    // Slot 1: optional condition Expr
-    if (isExprStart(peek().type)) {
-        addASTChild(stmt, parseExpr());
+    ASTNode* condition = parseOptExpr();
+    if (condition != nullptr) {
+        addASTChild(stmt, condition);
     } else {
         addASTChild(stmt, createASTNode(NodeType::Empty, "", peek().line, peek().column));
     }
     expect(TokenType::SEMICOLON, "Expected ';' after 'for' condition");
 
-    // Slot 2: optional post Expr
-    if (isExprStart(peek().type)) {
-        addASTChild(stmt, parseExpr());
+    ASTNode* update = parseOptExpr();
+    if (update != nullptr) {
+        addASTChild(stmt, update);
     } else {
         addASTChild(stmt, createASTNode(NodeType::Empty, "", peek().line, peek().column));
     }
     expect(TokenType::RPAREN, "Expected ')' after 'for' clauses");
 
-    // Slot 3: loop body Statement
     addASTChild(stmt, parseStatement());
     return stmt;
 }
 
+ASTNode* Parser::parseOptForInit() {
+    if (!isForInitStart(peek().type)) {
+        return nullptr;
+    }
+    return parseForInit();
+}
+
 ASTNode* Parser::parseForInit() {
     if (isValueType(peek().type)) {
-        return parseVarDecl(false);
+        return parseVarDeclNoSemi();
     }
     return parseExpr();
 }
@@ -688,69 +763,127 @@ ASTNode* Parser::parseExpr() {
 
 ASTNode* Parser::parseAssignExpr() {
     ASTNode* lhs = parseOrExpr();
-    if (match(TokenType::ASSIGN)) {
-        const Token& assignTok = previous();
-        ASTNode* rhs = parseAssignExpr();
-        ASTNode* assignNode = createASTNode(NodeType::AssignStmt,
-                                            assignTok.lexeme,
-                                            assignTok.line,
-                                            assignTok.column);
-        addASTChild(assignNode, lhs);
-        addASTChild(assignNode, rhs);
-        return assignNode;
-    }
-    return lhs;
+    return parseOptAssign(lhs);
 }
 
-template <typename NextFn, typename PredFn>
-ASTNode* Parser::parseBinaryLevel(NextFn nextLevel, PredFn isOp) {
-    ASTNode* left = (this->*nextLevel)();
-    while (isOp(peek().type)) {
-        const Token& op = advance();
-        ASTNode* right = (this->*nextLevel)();
-        ASTNode* bin = createASTNode(NodeType::BinaryExpr, op.lexeme, op.line, op.column);
-        addASTChild(bin, left);
-        addASTChild(bin, right);
-        left = bin;
+ASTNode* Parser::parseOptAssign(ASTNode* lhs) {
+    if (!match(TokenType::ASSIGN)) {
+        return lhs;
     }
-    return left;
+
+    const Token& assignTok = previous();
+    ASTNode* rhs = parseAssignExpr();
+    ASTNode* assignNode = createASTNode(NodeType::AssignStmt,
+                                        assignTok.lexeme,
+                                        assignTok.line,
+                                        assignTok.column);
+    addASTChild(assignNode, lhs);
+    addASTChild(assignNode, rhs);
+    return assignNode;
 }
 
 ASTNode* Parser::parseOrExpr() {
-    return parseBinaryLevel(&Parser::parseAndExpr, [](TokenType t) {
-        return t == TokenType::OR;
-    });
+    return parseOrTail(parseAndExpr());
+}
+
+ASTNode* Parser::parseOrTail(ASTNode* left) {
+    if (!check(TokenType::OR)) {
+        return left;
+    }
+
+    const Token& op = advance();
+    ASTNode* right = parseAndExpr();
+    ASTNode* combined = createASTNode(NodeType::BinaryExpr, op.lexeme, op.line, op.column);
+    addASTChild(combined, left);
+    addASTChild(combined, right);
+    return parseOrTail(combined);
 }
 
 ASTNode* Parser::parseAndExpr() {
-    return parseBinaryLevel(&Parser::parseEqExpr, [](TokenType t) {
-        return t == TokenType::AND;
-    });
+    return parseAndTail(parseEqExpr());
+}
+
+ASTNode* Parser::parseAndTail(ASTNode* left) {
+    if (!check(TokenType::AND)) {
+        return left;
+    }
+
+    const Token& op = advance();
+    ASTNode* right = parseEqExpr();
+    ASTNode* combined = createASTNode(NodeType::BinaryExpr, op.lexeme, op.line, op.column);
+    addASTChild(combined, left);
+    addASTChild(combined, right);
+    return parseAndTail(combined);
 }
 
 ASTNode* Parser::parseEqExpr() {
-    return parseBinaryLevel(&Parser::parseRelExpr, [](TokenType t) {
-        return t == TokenType::EQUAL || t == TokenType::NOT_EQUAL;
-    });
+    return parseEqTail(parseRelExpr());
+}
+
+ASTNode* Parser::parseEqTail(ASTNode* left) {
+    if (!check(TokenType::EQUAL) && !check(TokenType::NOT_EQUAL)) {
+        return left;
+    }
+
+    const Token& op = advance();
+    ASTNode* right = parseRelExpr();
+    ASTNode* combined = createASTNode(NodeType::BinaryExpr, op.lexeme, op.line, op.column);
+    addASTChild(combined, left);
+    addASTChild(combined, right);
+    return parseEqTail(combined);
 }
 
 ASTNode* Parser::parseRelExpr() {
-    return parseBinaryLevel(&Parser::parseAddExpr, [](TokenType t) {
-        return t == TokenType::LESS || t == TokenType::GREATER ||
-               t == TokenType::LESS_EQUAL || t == TokenType::GREATER_EQUAL;
-    });
+    return parseRelTail(parseAddExpr());
+}
+
+ASTNode* Parser::parseRelTail(ASTNode* left) {
+    if (!check(TokenType::LESS) && !check(TokenType::GREATER) &&
+        !check(TokenType::LESS_EQUAL) && !check(TokenType::GREATER_EQUAL)) {
+        return left;
+    }
+
+    const Token& op = advance();
+    ASTNode* right = parseAddExpr();
+    ASTNode* combined = createASTNode(NodeType::BinaryExpr, op.lexeme, op.line, op.column);
+    addASTChild(combined, left);
+    addASTChild(combined, right);
+    return parseRelTail(combined);
 }
 
 ASTNode* Parser::parseAddExpr() {
-    return parseBinaryLevel(&Parser::parseMulExpr, [](TokenType t) {
-        return t == TokenType::PLUS || t == TokenType::MINUS;
-    });
+    return parseAddTail(parseMulExpr());
+}
+
+ASTNode* Parser::parseAddTail(ASTNode* left) {
+    if (!check(TokenType::PLUS) && !check(TokenType::MINUS)) {
+        return left;
+    }
+
+    const Token& op = advance();
+    ASTNode* right = parseMulExpr();
+    ASTNode* combined = createASTNode(NodeType::BinaryExpr, op.lexeme, op.line, op.column);
+    addASTChild(combined, left);
+    addASTChild(combined, right);
+    return parseAddTail(combined);
 }
 
 ASTNode* Parser::parseMulExpr() {
-    return parseBinaryLevel(&Parser::parseUnaryExpr, [](TokenType t) {
-        return t == TokenType::MULTIPLY || t == TokenType::DIVIDE || t == TokenType::MODULO;
-    });
+    return parseMulTail(parseUnaryExpr());
+}
+
+ASTNode* Parser::parseMulTail(ASTNode* left) {
+    if (!check(TokenType::MULTIPLY) && !check(TokenType::DIVIDE) &&
+        !check(TokenType::MODULO)) {
+        return left;
+    }
+
+    const Token& op = advance();
+    ASTNode* right = parseUnaryExpr();
+    ASTNode* combined = createASTNode(NodeType::BinaryExpr, op.lexeme, op.line, op.column);
+    addASTChild(combined, left);
+    addASTChild(combined, right);
+    return parseMulTail(combined);
 }
 
 ASTNode* Parser::parseUnaryExpr() {
@@ -774,14 +907,18 @@ ASTNode* Parser::parseUnaryExpr() {
 }
 
 ASTNode* Parser::parsePostfixExpr() {
-    ASTNode* expr = parsePrimary();
-    while (match(TokenType::INCREMENT) || match(TokenType::DECREMENT)) {
-        const Token& op = previous();
-        ASTNode* post = createASTNode(NodeType::PostfixExpr, op.lexeme, op.line, op.column);
-        addASTChild(post, expr);
-        expr = post;
+    return parsePostfixTail(parsePrimary());
+}
+
+ASTNode* Parser::parsePostfixTail(ASTNode* expr) {
+    if (!check(TokenType::INCREMENT) && !check(TokenType::DECREMENT)) {
+        return expr;
     }
-    return expr;
+
+    const Token& op = advance();
+    ASTNode* post = createASTNode(NodeType::PostfixExpr, op.lexeme, op.line, op.column);
+    addASTChild(post, expr);
+    return parsePostfixTail(post);
 }
 
 ASTNode* Parser::parsePrimary() {
@@ -792,25 +929,7 @@ ASTNode* Parser::parsePrimary() {
     }
 
     if (match(TokenType::IDENTIFIER)) {
-        const Token& idTok = previous();
-
-        if (match(TokenType::LPAREN)) {
-            ASTNode* call = createASTNode(NodeType::CallExpr, idTok.lexeme, idTok.line, idTok.column);
-            if (isExprStart(peek().type)) {
-                parseArgList(call);
-            }
-            expect(TokenType::RPAREN, "Expected ')' after function arguments");
-            return call;
-        }
-
-        if (match(TokenType::LBRACKET)) {
-            ASTNode* access = createASTNode(NodeType::ArrayAccess, idTok.lexeme, idTok.line, idTok.column);
-            addASTChild(access, parseExpr());
-            expect(TokenType::RBRACKET, "Expected ']' after array index");
-            return access;
-        }
-
-        return createASTNode(NodeType::Identifier, idTok.lexeme, idTok.line, idTok.column);
+        return parseIdentifierSuffix(previous());
     }
 
     if (match(TokenType::LPAREN)) {
@@ -819,18 +938,18 @@ ASTNode* Parser::parsePrimary() {
         return inner;
     }
 
-    const std::string found = isAtEnd() ? "<EOF>" : peek().lexeme;
-    reportError(peek(), "Unexpected token '" + found + "'; expected an expression");
+    reportError(peek(), "Expected expression");
     return createASTNode(NodeType::Empty, "<error>", peek().line, peek().column);
 }
 
-ASTNode* Parser::parseLValue() {
-    if (!check(TokenType::IDENTIFIER)) {
-        reportError(peek(), "Expected identifier as increment/decrement operand");
-        return createASTNode(NodeType::Empty, "<error>", peek().line, peek().column);
+ASTNode* Parser::parseIdentifierSuffix(const Token& idTok) {
+    if (match(TokenType::LPAREN)) {
+        ASTNode* call = createASTNode(NodeType::CallExpr, idTok.lexeme, idTok.line, idTok.column);
+        parseOptArgList(call);
+        expect(TokenType::RPAREN, "Expected ')' after function arguments");
+        return call;
     }
 
-    const Token& idTok = advance();
     if (match(TokenType::LBRACKET)) {
         ASTNode* access = createASTNode(NodeType::ArrayAccess, idTok.lexeme, idTok.line, idTok.column);
         addASTChild(access, parseExpr());
@@ -841,11 +960,44 @@ ASTNode* Parser::parseLValue() {
     return createASTNode(NodeType::Identifier, idTok.lexeme, idTok.line, idTok.column);
 }
 
+ASTNode* Parser::parseLValue() {
+    if (!check(TokenType::IDENTIFIER)) {
+        reportError(peek(), "Expected identifier as increment/decrement operand");
+        return createASTNode(NodeType::Empty, "<error>", peek().line, peek().column);
+    }
+
+    const Token& idTok = advance();
+    return parseOptIndex(idTok);
+}
+
+ASTNode* Parser::parseOptIndex(const Token& idTok) {
+    if (match(TokenType::LBRACKET)) {
+        ASTNode* access = createASTNode(NodeType::ArrayAccess, idTok.lexeme, idTok.line, idTok.column);
+        addASTChild(access, parseExpr());
+        expect(TokenType::RBRACKET, "Expected ']' after array index");
+        return access;
+    }
+
+    return createASTNode(NodeType::Identifier, idTok.lexeme, idTok.line, idTok.column);
+}
+
+void Parser::parseOptArgList(ASTNode* callNode) {
+    if (isExprStart(peek().type)) {
+        parseArgList(callNode);
+    }
+}
+
 void Parser::parseArgList(ASTNode* callNode) {
     addASTChild(callNode, parseExpr());
-    while (match(TokenType::COMMA)) {
-        addASTChild(callNode, parseExpr());
+    parseArgListTail(callNode);
+}
+
+void Parser::parseArgListTail(ASTNode* callNode) {
+    if (!match(TokenType::COMMA)) {
+        return;
     }
+    addASTChild(callNode, parseExpr());
+    parseArgListTail(callNode);
 }
 
 } // namespace minic
