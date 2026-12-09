@@ -1,4 +1,4 @@
-#include "SemanticAnalyzer.h"
+#include "../include/SemanticAnalyzer.h"
 
 #include <algorithm>
 #include <cstdint>

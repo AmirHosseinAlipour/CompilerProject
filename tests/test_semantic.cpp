@@ -1,7 +1,7 @@
-#include "AST.h"
-#include "Lexer.h"
-#include "Parser.h"
-#include "SemanticAnalyzer.h"
+#include "../include/AST.h"
+#include "../include/Lexer.h"
+#include "../include/Parser.h"
+#include "../include/SemanticAnalyzer.h"
 
 #include <cstdlib>
 #include <iostream>

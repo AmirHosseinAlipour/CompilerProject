@@ -1,6 +1,6 @@
-#include "AST.h"
-#include "Lexer.h"
-#include "Parser.h"
+#include "../include/AST.h"
+#include "../include/Lexer.h"
+#include "../include/Parser.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -399,12 +399,12 @@ void testMultiErrorRecoveryAndEdgeCases() {
             "void nop() {}\n"
             "int sum3(int a, int b, float c) { if (a > 0) return a; else return b; }\n";
         std::vector<SyntaxError> err;
-        ASTNode* root = parseSource(valid, &err);
-        CHECK(root != nullptr && err.empty());
-        CHECK(root->children.size() == 2);
-        CHECK(root->children[0]->children[1]->children.empty()); // 0 params
-        CHECK(root->children[1]->children[1]->children.size() == 3); // 3 params
-        deleteAST(root);
+        ASTNode* rValid = parseSource(valid, &err);
+        CHECK(rValid != nullptr && err.empty());
+        CHECK(rValid->children.size() == 2);
+        CHECK(rValid->children[0]->children[1]->children.empty()); // 0 params
+        CHECK(rValid->children[1]->children[1]->children.size() == 3); // 3 params
+        deleteAST(rValid);
     }
 
     // Unclosed block at EOF and missing '(' / ')' inside calls and control statements
